@@ -49,3 +49,195 @@
 **Обычные команды выполняются из корня вашей копии репозитория.** Команды внутри Linux-контейнера явно отмечены. Не устанавливайте ПО на компьютеры кабинета самостоятельно. Если Docker недоступен, сообщите преподавателю.
 
 Преподавателю: [подготовка кабинета](teacher/PREFLIGHT.md), [план курса](teacher/PROGRAM_MAP.md), [отчёт о проверке](teacher/VALIDATION.md).
+
+## Мой результат
+
+- **Группа:** ИТ-9.24.3-ДН
+- **Код студента:** ipsergei
+- **Рабочая ветка:** `kt4`
+
+В ходе курса я настроил сборку Docker-образа, автоматические тесты через GitHub Actions, запуск приложения через Docker Compose, мониторинг Prometheus и Grafana, а также управление файлами через Ansible.
+
+### 1. Сборка и запуск приложения
+
+Все команды выполняются из корня репозитория.
+
+Для сборки своего Docker-образа:
+
+```bash
+docker build -f lab/Dockerfile -t devops-student:v1 lab
+```
+
+Для запуска приложения:
+
+```bash
+docker compose -f compose.student.yaml up -d
+```
+
+Проверка контейнеров:
+
+```bash
+docker compose -f compose.student.yaml ps
+```
+
+Приложение доступно через порт 8080:
+
+- http://localhost:8080 — веб-интерфейс.
+- http://localhost:8080/health — проверка работы процесса.
+- http://localhost:8080/api/requests — список заявок.
+
+Сервис `web` принимает запросы от браузера и обращается к `api` по адресу `http://api:8000` внутри сети Docker Compose.
+
+Заявки сохраняются в Docker-томе `requests`, поэтому остановка и повторный запуск контейнера не удаляют их.
+
+### 2. CI/CD
+
+В `.github/workflows/student-ci.yml` настроен GitHub Actions workflow `Student CI`.
+
+При отправке изменений запускаются два job:
+
+1. `test` — проверяет приложение через `unittest`.
+2. `build` — после успешных тестов собирает Docker-образ.
+
+Команда сборки в CI:
+
+```bash
+docker build -f lab/Dockerfile -t devops-student:${{ github.sha }} lab
+```
+
+SHA позволяет определить, из какого коммита собран образ.
+
+Благодаря `needs: test` сборка не запускается, если тестирование завершилось с ошибкой.
+
+Пример успешного запуска CI:
+
+https://github.com/ipsergei/DevOps-course/actions/runs/47204005498
+
+### 3. Мониторинг
+
+Запуск Prometheus и Grafana:
+
+```bash
+docker compose -f compose.student.yaml --profile monitoring up -d
+```
+
+Адреса:
+
+- http://localhost:9090/targets — цели Prometheus.
+- http://localhost:3000 — Grafana.
+
+В Prometheus проверил метрику:
+
+```promql
+up{job="workshop"}
+```
+
+При нормальной работе `api` и `web` значение равно `1`.
+
+Для подсчёта успешных HTTP-запросов использовал:
+
+```promql
+devops_http_requests_total{role="web",status="200"}
+```
+
+Для определения средней скорости запросов:
+
+```promql
+rate(devops_http_requests_total{role="web",status="200"}[1m])
+```
+
+В Grafana создал dashboard с панелью `HTTP Requests Rate (Web)`. После обновлений страницы график показывал рост скорости запросов примерно до 0,47 req/s.
+
+Конфигурация панели сохранена в [K4-02-dashboard.json](evidence/K4-02-dashboard.json).
+
+### 4. Ansible
+
+Для запуска Ansible сначала собрал образ:
+
+```bash
+docker build -f docker/ansible.Dockerfile -t devops-course-ansible:base .
+```
+
+Затем выполнил:
+
+```bash
+docker compose -f compose.student.yaml run --rm ansible demo.yml
+docker compose -f compose.student.yaml run --rm ansible banner.yml
+```
+
+Playbook `ansible/banner.yml` создаёт файл `/data/banner.txt` с сообщением, содержащим группу и код студента.
+
+Для файла настроены права `0644`, владелец и группа `10001`.
+
+При повторном применении без изменения конфигурации Ansible показывает `changed=0`.
+
+Результат можно проверить через:
+
+http://localhost:8080/api/banner
+
+### 5. Восстановление после сбоя
+
+В K4-04 проверил отказ API.
+
+Остановка:
+
+```bash
+docker compose -f compose.student.yaml stop api
+```
+
+После остановки список заявок перестал загружаться:
+
+- Prometheus показывал `up=0` для API.
+- Web возвращал HTTP 503.
+- В логах появилось событие `upstream_unavailable`.
+
+Восстановление:
+
+```bash
+docker compose -f compose.student.yaml start api
+```
+
+После запуска API снова получил статус `healthy`, Prometheus показал `up=1`.
+
+Старая заявка ID 7 сохранилась, также удалось создать новую заявку ID 8.
+
+Это было восстановление процесса, а не откат версии приложения.
+
+### 6. Общая цепочка DevOps
+
+**Исходники → Тесты → Docker-образ → Сервис → Мониторинг → Восстановление**
+
+1. Из исходников приложения формируется Docker-образ.
+2. GitHub Actions сначала проверяет код тестами.
+3. После успешного тестирования выполняется сборка образа с тегом SHA.
+4. Docker Compose запускает сервисы `web` и `api`.
+5. Prometheus собирает метрики, Grafana отображает графики.
+6. При сбое по логам и метрикам определяется причина, после чего сервис восстанавливается.
+
+### 7. Отчёты
+
+**КТ2 — Docker:**
+
+[Отчёты КТ2](https://github.com/ipsergei/DevOps-course/tree/kt2/evidence)
+
+**КТ3 — CI/CD:**
+
+[Отчёты КТ3](https://github.com/ipsergei/DevOps-course/tree/kt3/evidence)
+
+**КТ4 — Мониторинг и Ansible:**
+
+- [K4-01. Логи и доступность](evidence/K4-01.md)
+- [K4-02. Prometheus и Grafana](evidence/K4-02.md)
+- [K4-03. Ansible](evidence/K4-03.md)
+- [K4-04. Учебный инцидент](evidence/K4-04.md)
+- [K4-05. Итоговая защита](evidence/K4-05.md)
+
+### 8. Что проверить перед настоящим выпуском
+
+Перед выпуском приложения пользователям необходимо дополнительно проверить безопасность, работу при нагрузке, восстановление из резервной копии и корректность настроек окружения.
+
+Также следует провести проверку полного пользовательского сценария в условиях, максимально приближённых к рабочей среде.
+
+### Использованные источники и помощь
+
+Использовал материалы курса.
